@@ -265,11 +265,18 @@ async function findAuthUserByIdentifier(
 ): Promise<User | null> {
   const perPage = 200;
   for (let page = 1; page <= 25; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage });
-    if (error) throw new Error(`Failed to look up existing auth user: ${error.message}`);
-    const match = data.users.find((u) => (type === 'phone' ? u.phone === value : u.email === value));
+    const result = await admin.auth.admin.listUsers({ page, perPage });
+    if (result.error) throw new Error(`Failed to look up existing auth user: ${result.error.message}`);
+    // TS can't narrow `result.data.users` to `User[]` here — the real
+    // listUsers() return type unions an intersection (`{...} & Pagination`)
+    // against a class-typed `error: AuthError` discriminant, and that
+    // combination defeats TS's discriminated-union narrowing even with no
+    // destructuring at all. The assertion is safe: we've already thrown on
+    // result.error above, so this is guaranteed the success shape.
+    const users = result.data.users as User[];
+    const match = users.find((u) => (type === 'phone' ? u.phone === value : u.email === value));
     if (match) return match;
-    if (data.users.length < perPage) break;
+    if (users.length < perPage) break;
   }
   return null;
 }

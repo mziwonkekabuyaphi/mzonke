@@ -252,11 +252,15 @@ function isPhoneAlreadyRegisteredError(error: unknown): boolean {
 async function findAuthUserByPhone(admin: SupabaseClient, phone: string): Promise<User | null> {
   const perPage = 200;
   for (let page = 1; page <= 25; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage });
-    if (error) throw new Error(`Failed to look up existing auth user by phone: ${error.message}`);
-    const match = data.users.find((u) => u.phone === phone);
+    const result = await admin.auth.admin.listUsers({ page, perPage });
+    if (result.error) throw new Error(`Failed to look up existing auth user by phone: ${result.error.message}`);
+    // See the matching comment in passport.ts's findAuthUserByIdentifier()
+    // for why this needs an explicit assertion rather than relying on TS to
+    // narrow the union — it can't, here, even with zero destructuring.
+    const users = result.data.users as User[];
+    const match = users.find((u) => u.phone === phone);
     if (match) return match;
-    if (data.users.length < perPage) break;
+    if (users.length < perPage) break;
   }
   return null;
 }
