@@ -4,7 +4,7 @@
 // FIX: removed /mzonke base path – works on root deployments (Vercel)
 //
 
-const CACHE_NAME = 'rands-wallet-v1.1.0';
+const CACHE_NAME = 'rands-wallet-v1.1.1';
 
 // —————————–
 // SHELL CACHE (minimal, reliable)
@@ -73,23 +73,55 @@ self.addEventListener('fetch', event => {
   // Skip non-http(s) schemes
   if (!event.request.url.startsWith('http')) return;
 
-  event.respondWith(
-    caches.open(CACHE_NAME).then(cache =>
-      cache.match(event.request).then(cached => {
-        // Revalidate in background
-        const fetchPromise = fetch(event.request)
-          .then(networkRes => {
-            if (networkRes && networkRes.status === 200) {
-              cache.put(event.request, networkRes.clone());
-            }
-            return networkRes;
-          })
-          .catch(() => null);
+  const url = new URL(event.request.url);
 
-        // Return cached immediately, or wait for network, or fallback to index.html
-        return cached || fetchPromise || cache.match('/index.html');
+  // API calls (e.g. /api/passport/status) are dynamic account data, not
+  // app-shell assets — never intercept or cache these. Let them go straight
+  // to the network so account status is always current.
+  if (url.pathname.startsWith('/api/')) return;
+
+  // Images change rarely and a stale one for a few minutes is harmless, so
+  // these alone keep the old stale-while-revalidate behaviour: fast, and
+  // self-healing in the background.
+  const isImage = /\.(png|jpg|jpeg|svg|webp|ico)$/.test(url.pathname);
+  if (isImage) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(cache =>
+        cache.match(event.request).then(cached => {
+          const fetchPromise = fetch(event.request)
+            .then(networkRes => {
+              if (networkRes && networkRes.status === 200) {
+                cache.put(event.request, networkRes.clone());
+              }
+              return networkRes;
+            })
+            .catch(() => null);
+          return cached || fetchPromise;
+        })
+      )
+    );
+    return;
+  }
+
+  // Everything else — HTML, JS, CSS — is app code. Go network-first so a
+  // fresh deploy reaches every open tab on its very next request instead of
+  // requiring two loads (one to silently revalidate, one to actually see
+  // it) or a manual CACHE_NAME bump. The cache here exists purely as an
+  // offline fallback, refreshed on every successful network response.
+  event.respondWith(
+    fetch(event.request)
+      .then(networkRes => {
+        if (networkRes && networkRes.status === 200) {
+          const resClone = networkRes.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, resClone));
+        }
+        return networkRes;
       })
-    )
+      .catch(() =>
+        caches.open(CACHE_NAME).then(cache =>
+          cache.match(event.request).then(cached => cached || cache.match('/index.html'))
+        )
+      )
   );
 });
 
