@@ -236,11 +236,15 @@ async function findAuthUserByEmail(admin: SupabaseClient, email: string): Promis
   const target = email.toLowerCase();
   const perPage = 200;
   for (let page = 1; page <= 25; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage });
-    if (error) throw new Error(`Failed to look up existing auth user by email: ${error.message}`);
-    const match = data.users.find((u) => u.email?.toLowerCase() === target);
+    const result = await admin.auth.admin.listUsers({ page, perPage });
+    if (result.error) throw new Error(`Failed to look up existing auth user by email: ${result.error.message}`);
+    // TS can't narrow `result.data.users` to `User[]` here — see the
+    // matching comment in passport.ts's findAuthUserByIdentifier() for why.
+    // Safe: we've already thrown on result.error above.
+    const users = result.data.users as User[];
+    const match = users.find((u) => u.email?.toLowerCase() === target);
     if (match) return match;
-    if (data.users.length < perPage) break;
+    if (users.length < perPage) break;
   }
   return null;
 }
