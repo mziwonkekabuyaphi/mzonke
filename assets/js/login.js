@@ -155,7 +155,17 @@ function handleLogin() {
 
   const password = passwordInput?.value ?? '';
 
-  if (password) {
+  // A password can end up in this field even while it's hidden — browser
+  // autofill restoring a saved value, or a leftover keystroke. If the status
+  // check has already told us this profile has no Passport Key at all yet
+  // (e.g. a WhatsApp signup's first web login), that password can never be
+  // valid — there's no auth.users record to check it against — so route
+  // into OTP setup instead of letting signInDirect() fail with a confusing
+  // "incorrect password" error.
+  const knownNoPassportKeyYet =
+    identifierKnownStatus?.exists === true && identifierKnownStatus?.passportSet === false;
+
+  if (password && !knownNoPassportKeyYet) {
     signInDirect(value, password);
     return;
   }
@@ -244,6 +254,13 @@ let identifierCheckTimer = null;
 let identifierCheckAbort = null;
 let identifierCheckSeq = 0;
 
+// Latest known status for whatever identifier is currently typed in, as
+// resolved by the debounced check below. `null` means "unknown/stale" (still
+// typing, check in flight, or the check errored) — only trust this when it's
+// non-null. Used by handleLogin() to catch a password value that shouldn't
+// be trusted (see knownNoPassportKeyYet below).
+let identifierKnownStatus = null;
+
 function looksLikeCompleteIdentifier(raw) {
   const value = raw.trim();
   if (!value) return false;
@@ -266,6 +283,31 @@ function showIdentifierWarning(message) {
   identifierErrorEl.classList.add('visible');
 }
 
+// ── Soft hint for accounts that exist but have no Passport Key yet ─────────
+// (e.g. a WhatsApp signup logging in on the web for the first time). Kept
+// separate from identifierErrorEl on purpose — this isn't a warning, it's
+// guidance, and shouldn't read like something went wrong.
+let passportHintEl = null;
+
+function showPassportSetupHint() {
+  if (!passportHintEl) {
+    if (!passwordStep?.parentNode) return;
+    passportHintEl = document.createElement('div');
+    passportHintEl.id = 'passportSetupHint';
+    passportHintEl.style.color = 'var(--text-muted)';
+    passportHintEl.style.fontSize = '0.85rem';
+    passportHintEl.style.margin = '4px 0 12px';
+    passportHintEl.textContent =
+      'No Passport Key set up yet — leave this blank and tap Continue to set one up with a code we\u2019ll send you.';
+    passwordStep.parentNode.insertBefore(passportHintEl, passwordStep.nextSibling);
+  }
+}
+
+function clearPassportSetupHint() {
+  passportHintEl?.remove();
+  passportHintEl = null;
+}
+
 async function runIdentifierCheck(raw) {
   const seq = ++identifierCheckSeq;
   identifierCheckAbort?.abort();
@@ -277,8 +319,10 @@ async function runIdentifierCheck(raw) {
     if (seq !== identifierCheckSeq) return; // a newer keystroke has since started its own check
 
     if (!status.type) {
+      identifierKnownStatus = null;
       setPasswordStepVisible(false);
       clearIdentifierWarning();
+      clearPassportSetupHint();
       return;
     }
 
@@ -289,20 +333,39 @@ async function runIdentifierCheck(raw) {
       // Keep the password field available so the classic signIn()/
       // signInWithPhone() path in signInDirect() still works for them;
       // only use this as a soft hint, never a hard block.
+      identifierKnownStatus = { exists: false };
       setPasswordStepVisible(true);
       clearIdentifierWarning();
+      clearPassportSetupHint();
       return;
     }
 
+    identifierKnownStatus = {
+      exists: true,
+      passportSet: status.passportSet,
+      hasIdentifier: status.hasIdentifier,
+    };
     clearIdentifierWarning();
     setPasswordStepVisible(Boolean(status.passportSet && status.hasIdentifier));
+
+    if (!status.passportSet) {
+      // First-time customer (e.g. a WhatsApp signup) — no Passport Key
+      // exists for this profile at all yet, so there's no auth.users record
+      // a typed password could ever match against. Nudge toward OTP setup
+      // instead of leaving them to guess at a password that can't work.
+      showPassportSetupHint();
+    } else {
+      clearPassportSetupHint();
+    }
   } catch (err) {
     if (err?.name === 'AbortError') return;
     if (seq !== identifierCheckSeq) return;
     // Network hiccup — fail quiet rather than blocking typing with a warning
     // that isn't actually about the account.
+    identifierKnownStatus = null;
     setPasswordStepVisible(false);
     clearIdentifierWarning();
+    clearPassportSetupHint();
   }
 }
 
@@ -313,8 +376,10 @@ function handleIdentifierInput() {
   if (!looksLikeCompleteIdentifier(raw)) {
     identifierCheckSeq++; // invalidate any in-flight/pending check
     identifierCheckAbort?.abort();
+    identifierKnownStatus = null;
     setPasswordStepVisible(false);
     clearIdentifierWarning();
+    clearPassportSetupHint();
     return;
   }
 
@@ -323,6 +388,8 @@ function handleIdentifierInput() {
   // using Passport Key/OTP, not a gate on the classic password path (which
   // is the only path admin/staff have, and they must never be blocked out
   // of it by a check that only recognizes customer Passport accounts).
+  identifierKnownStatus = null; // stale until the debounced check below resolves
+  clearPassportSetupHint();
   setPasswordStepVisible(true);
 
   identifierCheckTimer = setTimeout(() => runIdentifierCheck(raw), 400);
